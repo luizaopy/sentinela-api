@@ -16,7 +16,7 @@ ruff check .
 
 Endpoints: `/health`, `/version`, `/docs`.
 
-## CI/CD
+## CI/CD 
 
 - Pull request: `ruff` + `pytest` (`ci.yml`).
 - Merge/push na `main`: CI + deploy por SSH na VPS (`deploy.yml`) + checagem pela porta 80.
