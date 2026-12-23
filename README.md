@@ -1,4 +1,4 @@
-# sentinela-backend
+# sentinela-api
 
 API FastAPI do projeto Sentinela (inteligência de mercado). Roda na VPS da Oracle Cloud
 atrás do nginx, como serviço systemd `backend`.
