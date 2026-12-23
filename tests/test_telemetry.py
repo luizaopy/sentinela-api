@@ -1,16 +1,20 @@
+from io import StringIO
+
 import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
+from opentelemetry.sdk.metrics.export import ConsoleMetricExporter
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
+from app import telemetry
 from app.config import settings
 from app.db import get_table
 from app.main import app
 from app.routes import results
-from app.telemetry import build_provider
+from app.telemetry import build_meter_provider, build_tracer_provider
 
 client = TestClient(app)
 
@@ -54,16 +58,34 @@ def test_falha_do_dynamodb_marca_span_com_erro(spans):
     assert span.status.status_code is StatusCode.ERROR
 
 
-def test_sem_destino_configurado_nao_liga_traces(monkeypatch):
+def test_sem_destino_configurado_nao_liga_telemetria(monkeypatch):
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     monkeypatch.setattr(settings, "traces_console", False)
-    assert build_provider() is None
+    assert build_tracer_provider() is None
+    assert build_meter_provider() is None
 
 
 def test_endpoint_otlp_liga_traces(monkeypatch):
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
-    provider = build_provider()
+    provider = build_tracer_provider()
     try:
         assert provider.resource.attributes["service.name"] == settings.app_name
     finally:
         provider.shutdown()
+
+
+def test_endpoint_otlp_liga_metricas(monkeypatch):
+    output = StringIO()
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
+    # Troca só o destino, para o teste não depender de rede.
+    monkeypatch.setattr(
+        telemetry, "OTLPMetricExporter", lambda: ConsoleMetricExporter(out=output)
+    )
+    provider = build_meter_provider()
+    try:
+        provider.get_meter("teste").create_counter("teste.contador").add(1)
+        provider.force_flush()
+    finally:
+        provider.shutdown()
+    assert "teste.contador" in output.getvalue()
+    assert settings.app_name in output.getvalue()
