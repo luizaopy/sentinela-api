@@ -6,9 +6,11 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
+from app.config import settings
 from app.db import get_table
 from app.main import app
 from app.routes import results
+from app.telemetry import build_provider
 
 client = TestClient(app)
 
@@ -50,3 +52,18 @@ def test_falha_do_dynamodb_marca_span_com_erro(spans):
 
     (span,) = spans.get_finished_spans()
     assert span.status.status_code is StatusCode.ERROR
+
+
+def test_sem_destino_configurado_nao_liga_traces(monkeypatch):
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.setattr(settings, "traces_console", False)
+    assert build_provider() is None
+
+
+def test_endpoint_otlp_liga_traces(monkeypatch):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
+    provider = build_provider()
+    try:
+        assert provider.resource.attributes["service.name"] == settings.app_name
+    finally:
+        provider.shutdown()
