@@ -2,3 +2,5 @@
 pytest==9.2.0
 httpx==0.29.0
 ruff==0.17.6
+# Permite ao boto3 usar a sessao do "aws login" no PC. A VPS usa access key.
+botocore[crt]==1.44.18
