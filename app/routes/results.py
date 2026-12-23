@@ -4,10 +4,13 @@ from typing import Annotated, Any
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from opentelemetry import trace
 
+from app.config import settings
 from app.db import get_table
 
 router = APIRouter(prefix="/api/v1")
+tracer = trace.get_tracer(__name__)
 
 Source = Annotated[str, Path(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
 Table = Annotated[Any, Depends(get_table)]
@@ -28,11 +31,22 @@ def list_results(
 ):
     """Últimos resultados de uma fonte, do mais novo para o mais antigo."""
     try:
-        response = table.query(
-            KeyConditionExpression=Key("pk").eq(f"SOURCE#{source}"),
-            ScanIndexForward=False,
-            Limit=limit,
-        )
+        # Se a consulta falhar, o span registra a exceção e fica com status de erro.
+        with tracer.start_as_current_span(
+            f"Query {settings.results_table}",
+            kind=trace.SpanKind.CLIENT,
+            attributes={
+                "db.system.name": "aws.dynamodb",
+                "db.operation.name": "Query",
+                "db.collection.name": settings.results_table,
+            },
+        ) as span:
+            response = table.query(
+                KeyConditionExpression=Key("pk").eq(f"SOURCE#{source}"),
+                ScanIndexForward=False,
+                Limit=limit,
+            )
+            span.set_attribute("db.response.returned_rows", len(response["Items"]))
     except (BotoCoreError, ClientError) as exc:
         raise HTTPException(status_code=502, detail="falha ao consultar o DynamoDB") from exc
 
