@@ -1,0 +1,2 @@
+# Mantém LF também no Windows: scripts com CRLF quebram no Linux.
+* text=auto eol=lf
