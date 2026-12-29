@@ -3,6 +3,8 @@ name: deploy
 on:
   push:
     branches: [main]
+    # Mudança só de documentação não precisa reiniciar a API.
+    paths-ignore: ["docs/**", "**.md"]
 
 concurrency:
   group: deploy-vps
