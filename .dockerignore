@@ -1,0 +1,8 @@
+# Ignora tudo e libera só o que a imagem precisa.
+# Assim um arquivo novo com segredo, como o .env, nunca entra por engano.
+*
+!requirements.txt
+!app
+**/__pycache__
+**/*.pyc
+**/.env

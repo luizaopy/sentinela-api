@@ -19,3 +19,30 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
       - run: pytest -q
+
+  # Monta a imagem e confirma que a API sobe dentro dela. Ainda não publica nada.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Montar a imagem
+        run: docker build --build-arg VERSION="${GITHUB_SHA::7}" -t sentinela-api:ci .
+
+      - name: Subir o container
+        run: docker run -d --name api -p 8000:8000 sentinela-api:ci
+
+      - name: Conferir /health, /version e usuário
+        run: |
+          curl -fsS --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/health
+          curl -fsS http://127.0.0.1:8000/version | tee version.json
+          jq -e --arg v "${GITHUB_SHA::7}" '.version == $v' version.json
+
+          if [ "$(docker exec api id -u)" = "0" ]; then
+            echo "::error::O container esta rodando como root."
+            exit 1
+          fi
+
+      - name: Mostrar os logs se algo falhar
+        if: failure()
+        run: docker logs api
