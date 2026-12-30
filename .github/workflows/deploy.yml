@@ -14,9 +14,38 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  deploy:
+  # Monta a imagem e guarda no GHCR, o registro de imagens do GitHub.
+  publicar:
     needs: ci
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Entrar no GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Montar e publicar
+        run: |
+          imagem="ghcr.io/$GITHUB_REPOSITORY:${GITHUB_SHA::7}"
+          docker build \
+            --build-arg VERSION="${GITHUB_SHA::7}" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -t "$imagem" .
+          docker push "$imagem"
+
+  deploy:
+    needs: publicar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DESTINO: ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}
     steps:
       - uses: actions/checkout@v4
 
@@ -27,30 +56,40 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           echo "${{ secrets.VPS_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
 
-      - name: Enviar código
-        run: |
-          echo "SENTINELA_VERSION=${GITHUB_SHA::7}" > .env.deploy
-          tar czf - --exclude=.git --exclude=.github --exclude=tests --exclude=.venv . \
-            | ssh -i ~/.ssh/deploy_key ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
-              "tar xzf - -C /opt/backend && mv /opt/backend/.env.deploy /opt/backend/.env"
+      - name: Enviar o script
+        run: scp -i ~/.ssh/deploy_key deploy/remote-deploy.sh "$DESTINO:sentinela-deploy.sh"
 
-      - name: Instalar dependências e reiniciar
+      # O token vale só durante este job. Ele vai pela entrada padrão para não aparecer na lista de processos.
+      - name: Entrar no GHCR pela VPS
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ssh -i ~/.ssh/deploy_key ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
-            "bash /opt/backend/deploy/remote-deploy.sh"
+          echo "$TOKEN" | ssh -i ~/.ssh/deploy_key "$DESTINO" \
+            "sudo docker login ghcr.io -u $GITHUB_ACTOR --password-stdin"
+
+      - name: Trocar a versão
+        run: |
+          versao="${GITHUB_SHA::7}"
+          ssh -i ~/.ssh/deploy_key "$DESTINO" \
+            "bash sentinela-deploy.sh deploy ghcr.io/$GITHUB_REPOSITORY:$versao $versao"
+
+      - name: Sair do GHCR na VPS
+        if: always()
+        run: ssh -i ~/.ssh/deploy_key "$DESTINO" "sudo docker logout ghcr.io"
 
       - name: Verificar pelo nginx (porta 80)
         run: |
           for i in $(seq 1 10); do
-            if curl -fsS "http://${{ secrets.VPS_HOST }}/version"; then exit 0; fi
+            no_ar=$(curl -fsS --max-time 5 "http://${{ secrets.VPS_HOST }}/version" | jq -r .version || true)
+            if [ "$no_ar" = "${GITHUB_SHA::7}" ]; then echo "versão $no_ar no ar"; exit 0; fi
             sleep 3
           done
-          echo "falha ao acessar a VPS pela porta 80" >&2
+          echo "a porta 80 não mostra a versão nova (respondeu: ${no_ar:-nada})" >&2
           exit 1
 
   # Roda só quando o CI ou o deploy falha. É um job separado porque, se o CI quebrar, o deploy nem começa.
   avisar-falha:
-    needs: [ci, deploy]
+    needs: [ci, publicar, deploy]
     if: failure()
     runs-on: ubuntu-latest
     steps:
@@ -59,6 +98,7 @@ jobs:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
           CI_RESULT: ${{ needs.ci.result }}
+          PUBLICAR_RESULT: ${{ needs.publicar.result }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -69,6 +109,8 @@ jobs:
 
           if [ "$CI_RESULT" = "failure" ]; then
             motivo="Os testes ou o lint falharam. O código novo não foi enviado para a VPS."
+          elif [ "$PUBLICAR_RESULT" = "failure" ]; then
+            motivo="Os testes passaram, mas a imagem não foi publicada. O código novo não chegou na VPS."
           else
             motivo="Os testes passaram, mas o envio para a VPS ou a checagem final falhou."
           fi
